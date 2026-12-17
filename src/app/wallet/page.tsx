@@ -1,18 +1,35 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
+import { WalletConnectionNotice } from "@/components/feedback-state";
 import { Button } from "@/components/ui/button";
+import { walletConnectionFailure, type WalletConnectionFailure } from "@/lib/ui/states";
 import {
   evaluateWalletAction,
   validatePublicationRequest,
   type WalletNetwork,
 } from "@/lib/wallet/policy";
 
-export default function WalletPage() {
-  const [state, setState] = useState<"disconnected" | "connected">("disconnected");
+type ConnectionState = "disconnected" | "connecting" | "connected";
+
+/**
+ * Connect seam: resolves when the wallet approves the connection and rejects
+ * (for example with code 4001) when the user declines it in the wallet. The
+ * default keeps the current simulated connection until a provider is wired.
+ */
+async function defaultConnectWallet(): Promise<void> {}
+
+export function WalletPageView({
+  connectWallet = defaultConnectWallet,
+}: {
+  connectWallet?: () => Promise<void>;
+}) {
+  const [state, setState] = useState<ConnectionState>("disconnected");
   const [selectedNetwork, setSelectedNetwork] = useState<WalletNetwork>("testnet");
   const [walletNetwork, setWalletNetwork] = useState<WalletNetwork>("testnet");
+  const [failure, setFailure] = useState<WalletConnectionFailure | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const attempt = useRef(0);
 
   const gate = evaluateWalletAction({
     connected: state === "connected",
@@ -25,6 +42,22 @@ export default function WalletPage() {
     "C" + "A".repeat(55),
     "report:REP-2041",
   );
+  const otherErrors = check.errors.filter((error) => gate.allowed || error !== gate.message);
+
+  async function connect() {
+    const current = ++attempt.current;
+    setState("connecting");
+    setFailure(null);
+    try {
+      await connectWallet();
+      if (attempt.current !== current) return;
+      setState("connected");
+    } catch (error) {
+      if (attempt.current !== current) return;
+      setState("disconnected");
+      setFailure(walletConnectionFailure(error));
+    }
+  }
 
   function publish() {
     // Defense in depth: re-check at action time, not only when rendering.
@@ -46,7 +79,9 @@ export default function WalletPage() {
       description="Connect a browser wallet only for an explicitly approved publication action."
     >
       <section className="max-w-xl rounded-lg border border-line bg-surface p-6 shadow-panel">
-        <p className="text-sm text-muted">Runner identities and secret keys never enter the browser.</p>
+        <p className="text-sm text-muted">
+          Runner identities and secret keys never enter the browser.
+        </p>
         <div className="mt-5 grid gap-4 rounded-md bg-canvas p-4 text-sm">
           <label className="grid gap-1">
             <span className="font-medium">Selected network</span>
@@ -81,20 +116,29 @@ export default function WalletPage() {
           </p>
         </div>
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button onClick={() => setState("connected")}>
-            {state === "connected" ? "Wallet connected" : "Connect wallet"}
+          <Button
+            onClick={connect}
+            disabled={state === "connecting" || state === "connected"}
+            aria-live="polite"
+          >
+            {state === "connected"
+              ? "Wallet connected"
+              : state === "connecting"
+                ? "Connecting wallet…"
+                : "Connect wallet"}
           </Button>
           <Button
             variant="secondary"
             onClick={publish}
             disabled={!gate.allowed}
-            aria-describedby={!gate.allowed ? "wallet-action-blocked" : undefined}
+            aria-describedby={!gate.allowed && state === "connected" ? "wallet-action-blocked" : undefined}
           >
             Publish report commitment
           </Button>
         </div>
+        {failure && <WalletConnectionNotice failure={failure} onRetry={connect} />}
         {state === "connected" && gate.allowed && (
-          <p className="mt-4 text-sm text-emerald-700">
+          <p role="status" aria-live="polite" className="mt-4 text-sm text-emerald-700">
             Address ownership verified. Review the payload before signing.
           </p>
         )}
@@ -108,11 +152,9 @@ export default function WalletPage() {
             {notice}
           </p>
         )}
-        {check.errors.filter((error) => gate.allowed || error !== gate.message).length > 0 && (
+        {otherErrors.length > 0 && (
           <ul className="mt-4 text-sm text-red-700">
-            {check.errors
-              .filter((error) => gate.allowed || error !== gate.message)
-              .map((error) => (
+            {otherErrors.map((error) => (
               <li key={error}>{error}</li>
             ))}
           </ul>
@@ -120,4 +162,8 @@ export default function WalletPage() {
       </section>
     </AppShell>
   );
+}
+
+export default function WalletPage() {
+  return <WalletPageView />;
 }
